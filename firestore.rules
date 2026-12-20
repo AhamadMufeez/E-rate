@@ -1,0 +1,230 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidPrice(v) {
+      return v is number && v >= 0 && v <= 100000;
+    }
+
+    function isValidStoreProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80 &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+             data.city is string && data.city.size() <= 60 &&
+             data.pincode is string && data.pincode.size() <= 12 &&
+             data.defaultMarginPct is number && data.defaultMarginPct >= 0 && data.defaultMarginPct <= 100 &&
+             data.autoNotifyEnabled is bool &&
+             data.defaultAlertThresholdPct is number && data.defaultAlertThresholdPct >= 0.5 && data.defaultAlertThresholdPct <= 100 &&
+             (!('zomatoFeedUrl' in data) || (data.zomatoFeedUrl is string && data.zomatoFeedUrl.size() <= 300)) &&
+             (!('blinkitFeedUrl' in data) || (data.blinkitFeedUrl is string && data.blinkitFeedUrl.size() <= 300)) &&
+             (!('swiggyFeedUrl' in data) || (data.swiggyFeedUrl is string && data.swiggyFeedUrl.size() <= 300)) &&
+             (!('feedApiKey' in data) || (data.feedApiKey is string && data.feedApiKey.size() <= 200));
+    }
+
+    function isValidGroceryItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24 &&
+             isValidPrice(data.storeRate) &&
+             isValidPrice(data.costRate) &&
+             isValidPrice(data.zomatoRate) &&
+             isValidPrice(data.blinkitRate) &&
+             isValidPrice(data.swiggyRate) &&
+             isValidPrice(data.previousAvgRate) &&
+             data.alertThresholdPct is number && data.alertThresholdPct >= 0.5 && data.alertThresholdPct <= 100 &&
+             data.alertsEnabled is bool &&
+             data.sourceType is string && data.sourceType.size() >= 1 && data.sourceType.size() <= 24 &&
+             data.lastSyncedLabel is string && data.lastSyncedLabel.size() <= 80;
+    }
+
+    function isValidRateHistoryPoint(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isValidId(data.itemId) &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 80 &&
+             isValidPrice(data.storeRate) &&
+             isValidPrice(data.zomatoRate) &&
+             isValidPrice(data.blinkitRate) &&
+             isValidPrice(data.swiggyRate) &&
+             isValidPrice(data.marketAvgRate) &&
+             data.recordedAtMillis is number && data.recordedAtMillis >= 0;
+    }
+
+    function isValidPriceAlertEvent(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isValidId(data.itemId) &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 80 &&
+             data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40 &&
+             isValidPrice(data.previousRate) &&
+             isValidPrice(data.newRate) &&
+             data.changePct is number && data.changePct >= -100 && data.changePct <= 1000 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240 &&
+             data.acknowledged is bool;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'storeName', 'ownerName', 'city', 'pincode',
+                         'defaultMarginPct', 'autoNotifyEnabled', 'defaultAlertThresholdPct',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'storeName', 'ownerName', 'city', 'pincode',
+                         'defaultMarginPct', 'autoNotifyEnabled', 'defaultAlertThresholdPct',
+                         'zomatoFeedUrl', 'blinkitFeedUrl', 'swiggyFeedUrl', 'feedApiKey',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidStoreProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidStoreProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'storeName', 'ownerName', 'city', 'pincode',
+                         'defaultMarginPct', 'autoNotifyEnabled', 'defaultAlertThresholdPct',
+                         'zomatoFeedUrl', 'blinkitFeedUrl', 'swiggyFeedUrl', 'feedApiKey',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /groceryItems/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'category', 'unit',
+                           'storeRate', 'costRate', 'zomatoRate', 'blinkitRate', 'swiggyRate',
+                           'previousAvgRate', 'alertThresholdPct', 'alertsEnabled',
+                           'sourceType', 'lastSyncedLabel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'category', 'unit',
+                           'storeRate', 'costRate', 'zomatoRate', 'blinkitRate', 'swiggyRate',
+                           'previousAvgRate', 'alertThresholdPct', 'alertsEnabled',
+                           'sourceType', 'lastSyncedLabel', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidGroceryItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidGroceryItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'category', 'unit', 'storeRate', 'costRate',
+                             'zomatoRate', 'blinkitRate', 'swiggyRate', 'previousAvgRate',
+                             'alertThresholdPct', 'alertsEnabled', 'sourceType',
+                             'lastSyncedLabel', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /rateHistory/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(entryId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'itemId', 'itemName',
+                           'storeRate', 'zomatoRate', 'blinkitRate', 'swiggyRate',
+                           'marketAvgRate', 'recordedAtMillis', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'itemId', 'itemName',
+                           'storeRate', 'zomatoRate', 'blinkitRate', 'swiggyRate',
+                           'marketAvgRate', 'recordedAtMillis', 'createdAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidRateHistoryPoint(incoming(), userId) &&
+                         existsAfter(/databases/$(database)/documents/users/$(userId)/groceryItems/$(incoming().itemId));
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      match /priceAlerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(alertId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(alertId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'itemId', 'itemName', 'platform',
+                           'previousRate', 'newRate', 'changePct', 'summary',
+                           'acknowledged', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'itemId', 'itemName', 'platform',
+                           'previousRate', 'newRate', 'changePct', 'summary',
+                           'acknowledged', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidPriceAlertEvent(incoming(), userId) &&
+                         existsAfter(/databases/$(database)/documents/users/$(userId)/groceryItems/$(incoming().itemId));
+
+        allow update: if isOwner(userId) &&
+                         isValidId(alertId) &&
+                         isValidPriceAlertEvent(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().itemId == existing().itemId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'acknowledged', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(alertId);
+      }
+    }
+  }
+}
